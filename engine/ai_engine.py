@@ -415,6 +415,84 @@ Return only valid JSON array, no other text."""
 
 # ── Trade idea generation ─────────────────────────────────────────────────
 
+_REASONING_TRACE_SYSTEM = """
+=== REASONING TRACE REQUIREMENTS ===
+
+Every idea you generate MUST populate the full reasoning trace schema.
+Incomplete traces are rejected. You cannot omit any required field.
+
+Required fields inside reasoning_trace:
+- regime_gate (current regime, congruence, confidence emoji)
+- setup_trigger (specific falsifiable condition with current_value and threshold)
+- evidence_stack (≥3 evidence items with weights summing to ~1.0)
+- disconfirming_evidence (≥2 items with severity: "low"/"moderate"/"high")
+- base_rate (precedent_n + precedent_wr OR explicit note: "No precedent in journal")
+- alternatives_considered (≥1 alternative with rejected_because)
+- kill_criteria (≥2 market-based thesis invalidation strings, NOT price stops)
+- catalyst_path (expected_holding_period_days, resolution_catalyst, monitoring_cadence)
+- priors (prior_probability_win AND posterior_after_evidence as decimals 0–1)
+
+If you cannot generate ≥2 disconfirmers, skip the idea and note the reason.
+
+prior_probability_win: base rate for this setup type BEFORE evaluating current specifics.
+posterior_after_evidence: Bayesian update after integrating current setup evidence.
+information_value = posterior - prior. If > 0.20, be prepared to defend it.
+"""
+
+
+def _build_placeholder_trace(
+    ticker: str, regime: str, entry: float, target: float, stop: float
+) -> dict:
+    """Return a valid placeholder reasoning trace for offline/fallback mode."""
+    upside_pct = (target - entry) / entry * 100 if entry else 0
+    return {
+        "regime_gate": {
+            "current_regime": regime,
+            "regime_score": 55,
+            "congruence": "congruent",
+            "override_justification": None,
+            "confidence": "🟡",
+        },
+        "setup_trigger": {
+            "condition": f"{ticker} near accumulation anchor",
+            "current_value": round(entry, 2),
+            "threshold": round(entry * 1.01, 2),
+            "falsifiable": True,
+            "confidence": "🟡",
+        },
+        "evidence_stack": [
+            {"claim": f"Fundamental valuation implies {upside_pct:.1f}% upside to target", "weight": 0.40, "confidence": "🟡"},
+            {"claim": "Sector momentum constructive relative to SPX", "weight": 0.30, "confidence": "🟡"},
+            {"claim": "Macro regime supports risk-taking at current vol levels", "weight": 0.30, "confidence": "🟡"},
+        ],
+        "disconfirming_evidence": [
+            {"claim": "HYG testing 20SMA — credit stress signal", "severity": "moderate", "confidence": "🟡"},
+            {"claim": "VIX term structure flattening — uncertainty rising", "severity": "moderate", "confidence": "🟡"},
+        ],
+        "base_rate": {
+            "precedent_n": 0,
+            "note": "No precedent in journal. Confidence capped at MEDIUM.",
+        },
+        "alternatives_considered": [
+            {"ticker": "SPY", "rejected_because": "Less upside than single-name thesis; prefer specific catalyst"},
+        ],
+        "kill_criteria": [
+            "HYG breaks 20SMA with volume",
+            "VIX > 30",
+        ],
+        "catalyst_path": {
+            "expected_holding_period_days": 45,
+            "resolution_catalyst": "Next quarterly earnings",
+            "monitoring_cadence": "weekly",
+        },
+        "priors": {
+            "prior_probability_win": 0.52,
+            "posterior_after_evidence": 0.60,
+            "information_value": 0.08,
+        },
+    }
+
+
 def _build_placeholder_ideas() -> list:
     """
     Build placeholder trade ideas using live prices from yfinance.
@@ -428,15 +506,10 @@ def _build_placeholder_ideas() -> list:
     o_px  = prices.get("O",    53.0)
     xlv   = prices.get("XLV",  148.0)
 
-    # NVDA: growth/momentum — wider range (+20% / -10%)
     nvda_tgt  = round(nvda  * 1.20, 2)
     nvda_stop = round(nvda  * 0.90, 2)
-
-    # O: income/REIT — tighter range (+14% / -7%)
     o_tgt  = round(o_px * 1.14, 2)
     o_stop = round(o_px * 0.93, 2)
-
-    # XLV: sector ETF/defensive — tight range (+10% / -5%)
     xlv_tgt  = round(xlv * 1.10, 2)
     xlv_stop = round(xlv * 0.95, 2)
 
@@ -451,15 +524,14 @@ def _build_placeholder_ideas() -> list:
             "timeframe": "4-8 weeks",
             "reasoning": (
                 f"AI data center capex cycle intact per hyperscaler capex guidance. "
-                f"NVDA at ${nvda:.2f} — fwd P/E elevated; accumulate on pullback with "
-                f"strong-buy threshold below 22x fwd P/E. "
-                f"Target ${nvda_tgt:.2f} (+20%), stop ${nvda_stop:.2f} (-10%). "
-                f"Blackwell ramp should drive estimate revisions higher."
+                f"NVDA at ${nvda:.2f} — accumulate below 22x fwd P/E. "
+                f"Target ${nvda_tgt:.2f} (+20%), stop ${nvda_stop:.2f} (-10%)."
             ),
             "regime":     "NEUTRAL",
             "confidence": "🟡 MEDIUM",
             "sizing":     "1/2 position (MEDIUM confidence rule)",
             "risk":       "China export restrictions, demand pull-forward risk",
+            "reasoning_trace": _build_placeholder_trace("NVDA", "NEUTRAL", nvda, nvda_tgt, nvda_stop),
         },
         {
             "ticker":    "O",
@@ -471,14 +543,13 @@ def _build_placeholder_ideas() -> list:
             "timeframe": "3-6 months",
             "reasoning": (
                 f"Realty Income at ${o_px:.2f} — yield approaching 5.5% accumulate threshold. "
-                f"If Fed cuts materialise, REIT sector should re-rate meaningfully. "
-                f"Target ${o_tgt:.2f} (+14%), stop ${o_stop:.2f} (-7%). "
-                f"Monthly dividend track record (30yr) provides downside cushion."
+                f"Target ${o_tgt:.2f} (+14%), stop ${o_stop:.2f} (-7%)."
             ),
             "regime":     "NEUTRAL",
             "confidence": "🟡 MEDIUM",
             "sizing":     "1/2 position (MEDIUM confidence rule)",
             "risk":       "Higher-for-longer rate scenario, credit spread widening",
+            "reasoning_trace": _build_placeholder_trace("O", "NEUTRAL", o_px, o_tgt, o_stop),
         },
         {
             "ticker":    "XLV",
@@ -489,22 +560,25 @@ def _build_placeholder_ideas() -> list:
             "stop":      xlv_stop,
             "timeframe": "6-12 weeks",
             "reasoning": (
-                f"Healthcare sector at ${xlv:.2f} — lagging SPX YTD with defensive characteristics. "
-                f"UNH regulatory overhang creating sector-wide discount; XLV provides diversified "
-                f"exposure without single-name risk. "
-                f"Target ${xlv_tgt:.2f} (+10%), stop ${xlv_stop:.2f} (-5%). "
-                f"Historically outperforms in late-cycle / caution regime."
+                f"Healthcare sector at ${xlv:.2f} — lagging SPX YTD. "
+                f"XLV diversified exposure avoids single-name regulatory risk. "
+                f"Target ${xlv_tgt:.2f} (+10%), stop ${xlv_stop:.2f} (-5%)."
             ),
             "regime":     "CAUTION",
             "confidence": "🔴 UNVALIDATED",
             "sizing":     "1/3 position (UNVALIDATED — never full size)",
             "risk":       "Policy/drug pricing risk, UNH contagion to sector",
+            "reasoning_trace": _build_placeholder_trace("XLV", "CAUTION", xlv, xlv_tgt, xlv_stop),
         },
     ]
 
 
 def generate_trade_ideas(portfolio_df, macro_data: dict, fg_score: float) -> list:
-    """Generate 2-3 trade ideas using Claude or placeholder."""
+    """Generate 2-3 trade ideas with full reasoning traces using Claude or placeholder."""
+    from engine.reasoning_validator import (
+        reasoning_completeness_check, validate_disconfirmers, IdeaRejected,
+    )
+
     vix = macro_data.get("VIX", 18)
     regime_info = detect_regime(vix, macro_data.get("spread_10_2", 0), fg_score)
     regime = regime_info["regime"]
@@ -521,7 +595,7 @@ def generate_trade_ideas(portfolio_df, macro_data: dict, fg_score: float) -> lis
         ai_ctx = _build_ai_context()
         ctx_block = f"\n\nPortfolio AI Context (apply validated signals and calibration corrections):\n{ai_ctx}" if ai_ctx else ""
 
-        prompt = f"""You are a quantitative portfolio manager. Generate 2-3 trade ideas given current conditions.
+        base_prompt = f"""You are a quantitative portfolio manager. Generate 2-3 trade ideas given current conditions.
 
 Market Regime: {regime}
 VIX: {vix:.1f} | 10Y Yield: {y10:.2f}% | 10-2 Spread: {spread:+.2f}% | Fear&Greed: {fg_score:.0f}/100
@@ -533,24 +607,80 @@ Position sizing rules:
 - NEVER full-size on UNVALIDATED pattern
 - Apply any validated signals above as confirmed rules when generating ideas
 
-For each idea return a JSON array with fields:
-ticker, direction (LONG/SHORT), type (equity/options/etf), entry (float), target (float),
-stop (float), timeframe (string), reasoning (2-3 sentences), regime (string),
-confidence (one of: 🟢 HIGH, 🟡 MEDIUM, 🔴 UNVALIDATED), sizing (string), risk (string)
+Return a JSON array. Each element MUST have these top-level fields:
+  ticker, direction (LONG/SHORT), type (equity/options/etf),
+  entry (float), target (float), stop (float), timeframe (string),
+  reasoning (1-2 sentence summary), regime (string),
+  confidence (one of: "🟢 HIGH", "🟡 MEDIUM", "🔴 UNVALIDATED"),
+  sizing (string), risk (string),
+  reasoning_trace (object — see required schema below)
 
-Return only valid JSON array, no other text."""
+reasoning_trace schema (ALL fields required):
+{{
+  "regime_gate": {{"current_regime": str, "regime_score": int, "congruence": str, "override_justification": null|str, "confidence": "🟢"|"🟡"|"🔴"}},
+  "setup_trigger": {{"condition": str, "current_value": float, "threshold": float, "falsifiable": bool, "confidence": "🟢"|"🟡"|"🔴"}},
+  "evidence_stack": [{{"claim": str, "weight": float, "confidence": "🟢"|"🟡"|"🔴"}}],
+  "disconfirming_evidence": [{{"claim": str, "severity": "low"|"moderate"|"high", "confidence": "🟢"|"🟡"|"🔴"}}],
+  "base_rate": {{"precedent_n": int, "precedent_wr": float, "precedent_source": str, "source_ids": []}} OR {{"precedent_n": 0, "note": "No precedent in journal. Confidence capped at MEDIUM."}},
+  "alternatives_considered": [{{"ticker": str, "rejected_because": str}}],
+  "kill_criteria": [str, str],
+  "catalyst_path": {{"expected_holding_period_days": int, "resolution_catalyst": str, "monitoring_cadence": str}},
+  "priors": {{"prior_probability_win": float, "posterior_after_evidence": float, "information_value": float}}
+}}
 
-        # Opus: full reasoning, position sizing, regime-aware trade construction
-        raw = _call_claude(prompt, model=MODEL_DEEP, use_search=True, max_tokens=2048)
-        try:
-            start = raw.find("[")
-            end = raw.rfind("]") + 1
-            if start != -1 and end > start:
-                ideas = json.loads(raw[start:end])
-                _set(cache_key, ideas)
-                return ideas
-        except Exception:
-            pass
+evidence_stack weights must sum to ~1.0. Include ≥3 evidence items.
+disconfirming_evidence must include ≥2 items. kill_criteria must include ≥2 market-based conditions (NOT price stops).
+
+Return only valid JSON array, no other text.
+{_REASONING_TRACE_SYSTEM}"""
+
+        last_failures = ""
+        for attempt in range(2):
+            retry_note = ""
+            if attempt == 1 and last_failures:
+                retry_note = (
+                    f"\n\nPREVIOUS ATTEMPT REJECTED for these reasons: {last_failures}\n"
+                    "Fix ALL issues in this regeneration. Do not omit any required field."
+                )
+
+            raw = _call_claude(
+                base_prompt + retry_note,
+                model=MODEL_DEEP,
+                use_search=True,
+                max_tokens=4096,
+            )
+            try:
+                start = raw.find("[")
+                end = raw.rfind("]") + 1
+                if start == -1 or end <= start:
+                    continue
+                ideas_raw = json.loads(raw[start:end])
+            except Exception:
+                continue
+
+            validated = []
+            failures_this_round = []
+            for idea in ideas_raw:
+                trace = idea.get("reasoning_trace", {})
+                try:
+                    trace = reasoning_completeness_check(trace)
+                    trace = validate_disconfirmers(trace)
+                    # Compute information_value if not provided
+                    priors = trace.get("priors", {})
+                    prior = priors.get("prior_probability_win", 0)
+                    posterior = priors.get("posterior_after_evidence", 0)
+                    priors["information_value"] = round(posterior - prior, 4)
+                    trace["priors"] = priors
+                    idea["reasoning_trace"] = trace
+                    validated.append(idea)
+                except IdeaRejected as e:
+                    failures_this_round.extend(e.reasons)
+
+            if validated:
+                _set(cache_key, validated)
+                return validated
+
+            last_failures = "; ".join(failures_this_round)
 
     ideas = _build_placeholder_ideas()
     _set(cache_key, ideas)

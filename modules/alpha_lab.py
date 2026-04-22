@@ -1,21 +1,26 @@
-"""Module 11: Alpha Lab — 5 tabs"""
+"""Module 11: Alpha Lab — 6 tabs (Packet 02: +Calibration Monitor)"""
+import html as _html_module
 import streamlit as st
 import pandas as pd
 import numpy as np
 from scipy import stats
 from engine import database as db
 from engine.ai_engine import get_client, _call_claude, generate_post_mortem
+from engine.reasoning_validator import compute_brier_score
+
+_html_escape = _html_module.escape
 
 
 def render():
     st.markdown("### 🧪 Alpha Lab")
 
-    tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
         "📓 Journal",
         "🔍 Post-Mortem",
         "🗂️ Research Queue",
         "✅ Validated Signals",
         "🤖 AI Self-Calibration",
+        "📊 Calibration Monitor",
     ])
 
     # ── Tab 1: Trade Journal ───────────────────────────────────────────────
@@ -76,6 +81,13 @@ def render():
                             trade_row["outcome_notes"] = outcome_notes
 
                             db.update_trade_outcome(trade_id, actual_pl, outcome_notes, new_status)
+
+                            # Compute and store Brier score
+                            if new_status == "closed":
+                                trade_row["actual_pl"] = actual_pl
+                                brier = compute_brier_score(trade_row)
+                                if brier is not None:
+                                    db.update_brier_score(trade_id, brier)
 
                             # Auto-generate AI post-mortem when trade closes
                             if new_status == "closed" and trade_row:
@@ -216,6 +228,43 @@ def render():
                                     </div>""",
                                     unsafe_allow_html=True,
                                 )
+
+                # Kill criteria log for this trade
+                try:
+                    kc_df = db.get_kill_criteria(trade_id=int(row["id"]))
+                    if not kc_df.empty:
+                        st.markdown(
+                            "<div style='color:#555570;font-size:11px;margin:8px 0 4px;"
+                            "letter-spacing:1px;'>KILL CRITERIA LOG</div>",
+                            unsafe_allow_html=True,
+                        )
+                        for _, kc_row in kc_df.iterrows():
+                            fired = kc_row.get("fired_at") and str(kc_row["fired_at"]) not in ("None", "")
+                            badge_color = "#ff4757" if fired else "#555570"
+                            status_text = f"⚠️ FIRED {str(kc_row.get('fired_at',''))[:16]}" if fired else "⏳ Active"
+                            fired_val = f" | Value: {kc_row.get('fired_value','')}" if fired and kc_row.get("fired_value") else ""
+                            crit_safe = _html_escape(str(kc_row.get("criterion_text", "")))
+                            st.markdown(
+                                f"<div style='background:#0a0a0f;border-left:3px solid {badge_color};"
+                                f"padding:5px 10px;border-radius:0 4px 4px 0;margin-bottom:4px;'>"
+                                f"<span style='color:{badge_color};font-size:10px;'>{status_text}{fired_val}</span><br>"
+                                f"<span style='color:#e8e8e8;font-size:12px;'>🚫 {crit_safe}</span></div>",
+                                unsafe_allow_html=True,
+                            )
+                except Exception:
+                    pass
+
+                # Brier score display
+                if "brier_score" in row and row.get("brier_score") is not None:
+                    brier = float(row["brier_score"])
+                    brier_color = "#00d4aa" if brier < 0.10 else "#ffa502" if brier < 0.25 else "#ff4757"
+                    posterior = row.get("posterior_probability")
+                    p_str = f" (predicted {float(posterior):.1%})" if posterior is not None else ""
+                    st.markdown(
+                        f"<div style='color:{brier_color};font-size:11px;margin:4px 0;'>"
+                        f"🎯 Brier Score: {brier:.3f}{p_str}</div>",
+                        unsafe_allow_html=True,
+                    )
 
                 # Manual extract-hypothesis button
                 col_a, _ = st.columns([1, 3])
@@ -515,3 +564,8 @@ def render():
                         </div>""",
                         unsafe_allow_html=True,
                     )
+
+    # ── Tab 6: Calibration Monitor ────────────────────────────────────────
+    with tab6:
+        from modules.calibration_monitor import render as render_calibration
+        render_calibration()

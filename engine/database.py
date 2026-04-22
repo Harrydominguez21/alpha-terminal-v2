@@ -3,6 +3,14 @@ import os
 import pandas as pd
 from datetime import datetime
 
+
+def _add_col(cursor, table: str, col: str, col_def: str):
+    """Add column to table if it doesn't already exist (SQLite lacks IF NOT EXISTS for columns)."""
+    try:
+        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+    except sqlite3.OperationalError:
+        pass
+
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "alpha_terminal.db")
 
 DEFAULT_POSITIONS = [
@@ -93,6 +101,34 @@ def init_db():
         )
     """)
 
+    # ── Packet 02 migrations ──────────────────────────────────────────────
+    _add_col(c, "trade_journal", "reasoning_trace_json", "TEXT")
+    _add_col(c, "trade_journal", "prior_probability",    "REAL")
+    _add_col(c, "trade_journal", "posterior_probability","REAL")
+    _add_col(c, "trade_journal", "brier_score",          "REAL")
+    _add_col(c, "trade_journal", "brier_computed_at",    "TEXT")
+
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS kill_criteria_log (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            trade_id       INTEGER NOT NULL,
+            criterion_text TEXT NOT NULL,
+            fired_at       TEXT,
+            fired_value    TEXT,
+            FOREIGN KEY (trade_id) REFERENCES trade_journal(id)
+        )
+    """)
+
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS idea_rejections (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp           TEXT DEFAULT (datetime('now')),
+            rejection_reasons   TEXT,
+            partial_trace_json  TEXT,
+            regenerated         INTEGER DEFAULT 0
+        )
+    """)
+
     # Seed default positions if table is empty
     c.execute("SELECT COUNT(*) FROM positions")
     if c.fetchone()[0] == 0:
@@ -151,18 +187,24 @@ def add_trade(
     ticker, direction, entry=None, target=None, stop=None,
     reasoning="", regime="", confidence="MEDIUM",
     source="manual", trade_type="equity", status="open",
+    reasoning_trace_json=None, prior_probability=None, posterior_probability=None,
 ):
+    """Insert a trade and return the new trade ID."""
     conn = get_conn()
-    conn.execute(
+    cursor = conn.execute(
         """INSERT INTO trade_journal
            (date, source, type, ticker, direction, entry, target, stop,
-            reasoning, regime, confidence, status)
-           VALUES (date('now'),?,?,?,?,?,?,?,?,?,?,?)""",
+            reasoning, regime, confidence, status,
+            reasoning_trace_json, prior_probability, posterior_probability)
+           VALUES (date('now'),?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (source, trade_type, ticker.upper(), direction, entry, target, stop,
-         reasoning, regime, confidence, status),
+         reasoning, regime, confidence, status,
+         reasoning_trace_json, prior_probability, posterior_probability),
     )
+    trade_id = cursor.lastrowid
     conn.commit()
     conn.close()
+    return trade_id
 
 
 def get_trade_journal() -> pd.DataFrame:
@@ -179,6 +221,16 @@ def update_trade_outcome(trade_id: int, actual_pl: float, outcome_notes: str, st
     conn.execute(
         "UPDATE trade_journal SET actual_pl=?, outcome_notes=?, status=? WHERE id=?",
         (actual_pl, outcome_notes, status, trade_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def update_brier_score(trade_id: int, brier_score: float):
+    conn = get_conn()
+    conn.execute(
+        "UPDATE trade_journal SET brier_score=?, brier_computed_at=datetime('now') WHERE id=?",
+        (brier_score, trade_id),
     )
     conn.commit()
     conn.close()
@@ -254,3 +306,57 @@ def toggle_signal(signal_id: int, active: int):
     conn.execute("UPDATE validated_signals SET active=? WHERE id=?", (active, signal_id))
     conn.commit()
     conn.close()
+
+
+# ── Kill Criteria Log ──────────────────────────────────────────────────────
+
+def add_kill_criterion(trade_id: int, criterion_text: str):
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO kill_criteria_log (trade_id, criterion_text) VALUES (?,?)",
+        (trade_id, criterion_text),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_kill_criteria(trade_id: int = None) -> pd.DataFrame:
+    conn = get_conn()
+    if trade_id is not None:
+        df = pd.read_sql(
+            "SELECT * FROM kill_criteria_log WHERE trade_id=? ORDER BY id",
+            conn, params=(trade_id,),
+        )
+    else:
+        df = pd.read_sql("SELECT * FROM kill_criteria_log ORDER BY trade_id, id", conn)
+    conn.close()
+    return df
+
+
+def fire_kill_criterion(log_id: int, fired_value: str):
+    conn = get_conn()
+    conn.execute(
+        "UPDATE kill_criteria_log SET fired_at=datetime('now'), fired_value=? WHERE id=?",
+        (fired_value, log_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+# ── Idea Rejections ────────────────────────────────────────────────────────
+
+def log_idea_rejection(rejection_reasons: str, partial_trace_json: str = "", regenerated: bool = False):
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO idea_rejections (rejection_reasons, partial_trace_json, regenerated) VALUES (?,?,?)",
+        (rejection_reasons, partial_trace_json, int(regenerated)),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_idea_rejections() -> pd.DataFrame:
+    conn = get_conn()
+    df = pd.read_sql("SELECT * FROM idea_rejections ORDER BY timestamp DESC", conn)
+    conn.close()
+    return df
