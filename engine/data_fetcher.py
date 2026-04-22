@@ -40,6 +40,48 @@ def _placeholder_change() -> float:
     return round(random.uniform(-3.0, 3.0), 2)
 
 
+def _fetch_day_changes(tickers: list) -> dict:
+    """Return dict of {ticker: day_change_pct} using 5-day yfinance history.
+
+    Uses (last_close - prev_close) / prev_close * 100.
+    Returns empty dict entries for tickers where data is unavailable.
+    """
+    cache_key = f"day_changes_{','.join(sorted(tickers))}"
+    if _is_fresh(cache_key):
+        return _cache[cache_key]
+
+    result: dict = {}
+    if not tickers:
+        return result
+
+    try:
+        raw = yf.download(
+            tickers, period="5d", interval="1d",
+            group_by="ticker", auto_adjust=True, progress=False, threads=True,
+        )
+        for ticker in tickers:
+            try:
+                if len(tickers) == 1:
+                    closes = raw["Close"].dropna()
+                else:
+                    closes = raw[ticker]["Close"].dropna()
+                # Handle MultiIndex DataFrame returned by newer yfinance
+                if isinstance(closes, pd.DataFrame):
+                    closes = closes.iloc[:, 0]
+                if isinstance(closes, pd.Series) and len(closes) >= 2:
+                    prev_close = float(closes.iloc[-2])
+                    curr_close = float(closes.iloc[-1])
+                    if prev_close > 0:
+                        result[ticker] = round((curr_close - prev_close) / prev_close * 100, 2)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    _set(cache_key, result)
+    return result
+
+
 # ── Price fetching ─────────────────────────────────────────────────────────
 
 def fetch_prices(tickers: list, period: str = "1d", interval: str = "1d") -> dict:
@@ -206,6 +248,9 @@ def fetch_portfolio_data(positions_df: pd.DataFrame) -> pd.DataFrame:
     yf_tickers = [t.replace(".", "-") for t in tickers if t not in FIXED_NAV]
     prices = fetch_prices(yf_tickers) if yf_tickers else {}
 
+    # Fetch real day changes from yfinance (cached); fall back to placeholder per ticker
+    real_changes = _fetch_day_changes(yf_tickers) if yf_tickers else {}
+
     rows = []
     for _, row in positions_df.iterrows():
         ticker = row["ticker"]
@@ -215,7 +260,8 @@ def fetch_portfolio_data(positions_df: pd.DataFrame) -> pd.DataFrame:
         else:
             yf_ticker = ticker.replace(".", "-")
             price = prices.get(yf_ticker, prices.get(ticker, row["avg_cost"]))
-            day_chg = _placeholder_change()
+            # Use real day change if available, else placeholder
+            day_chg = real_changes.get(yf_ticker, real_changes.get(ticker, _placeholder_change()))
         shares = row["shares"]
         cost = row["avg_cost"]
         mv = price * shares
@@ -374,16 +420,26 @@ def fetch_fear_greed_inputs() -> dict:
 # ── Earnings placeholder ────────────────────────────────────────────────────
 
 def fetch_earnings_calendar() -> list:
-    """Return mock upcoming earnings for portfolio tickers."""
+    """Return approximate upcoming earnings dates for portfolio tickers.
+
+    Dates reflect Q1/Q2 2026 reporting calendar. Only genuinely future events
+    are returned (past reports are excluded so the alert banner stays clean).
+    UNH reported Q1 on 2026-04-17; next report is Q2 ~2026-07-15.
+    """
     today = datetime.date.today()
-    events = [
-        {"ticker": "MSFT",  "date": str(today + datetime.timedelta(days=7)),  "est_eps": 2.94, "prev_eps": 2.69},
-        {"ticker": "AAPL",  "date": str(today + datetime.timedelta(days=14)), "est_eps": 1.51, "prev_eps": 1.46},
-        {"ticker": "NVDA",  "date": str(today + datetime.timedelta(days=21)), "est_eps": 5.59, "prev_eps": 4.02},
-        {"ticker": "AMZN",  "date": str(today + datetime.timedelta(days=10)), "est_eps": 1.02, "prev_eps": 0.94},
-        {"ticker": "UNH",   "date": str(today + datetime.timedelta(days=5)),  "est_eps": 7.21, "prev_eps": 6.91},
+    # Fixed approximate earnings dates for the 2026 earnings calendar
+    UPCOMING = [
+        # Q1 2026 reporters (late April / early May)
+        {"ticker": "MSFT",  "date": datetime.date(2026, 4, 29), "est_eps": 3.22, "prev_eps": 2.94},
+        {"ticker": "AMZN",  "date": datetime.date(2026, 4, 30), "est_eps": 1.36, "prev_eps": 1.02},
+        {"ticker": "AAPL",  "date": datetime.date(2026, 5,  1), "est_eps": 1.62, "prev_eps": 1.51},
+        # Q1 2026 reporters (May)
+        {"ticker": "NVDA",  "date": datetime.date(2026, 5, 28), "est_eps": 6.80, "prev_eps": 5.59},
+        # UNH reported Q1 on 2026-04-17; next earnings ~Q2 2026-07-15
+        {"ticker": "UNH",   "date": datetime.date(2026, 7, 15), "est_eps": 7.50, "prev_eps": 7.21},
     ]
-    return events
+    # Only return events that are strictly in the future
+    return [e for e in UPCOMING if e["date"] > today]
 
 
 def fetch_macro_calendar() -> list:

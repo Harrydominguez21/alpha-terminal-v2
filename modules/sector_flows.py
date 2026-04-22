@@ -1,9 +1,20 @@
 """Module 9: Sector Flows & Rotation"""
+import re
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 from engine.data_fetcher import fetch_sector_data
 from engine.ai_engine import analyze_sector_rotation
+
+
+def _md_to_html(text: str) -> str:
+    """Convert common markdown patterns to HTML for embedding in styled divs."""
+    text = re.sub(r'^#{1,3} (.+)$', r'<strong>\1</strong>', text, flags=re.MULTILINE)
+    text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
+    text = re.sub(r'\*(.+?)\*', r'<em>\1</em>', text)
+    text = re.sub(r'^---+$', '<hr style="border-color:#1e1e2e;margin:6px 0;">', text, flags=re.MULTILINE)
+    text = text.replace('\n', '<br>')
+    return text
 
 
 def render():
@@ -121,7 +132,7 @@ def render():
     st.markdown(
         f"""<div style='background:#12121a;border:1px solid #1e1e2e;border-radius:8px;padding:16px;'>
         <span style='color:#555570;font-size:11px;'>AI ROTATION NARRATIVE</span><br><br>
-        <span style='color:#e8e8e8;'>{narrative.replace(chr(10), "<br>")}</span>
+        <span style='color:#e8e8e8;'>{_md_to_html(narrative)}</span>
         </div>""",
         unsafe_allow_html=True,
     )

@@ -227,9 +227,10 @@ def render_alert_banner():
             today = _dt.date.today()
             for e in fetch_earnings_calendar():
                 try:
-                    e_date = _dt.date.fromisoformat(e["date"])
+                    e_date = e["date"] if isinstance(e["date"], _dt.date) else _dt.date.fromisoformat(e["date"])
                     days_away = (e_date - today).days
-                    if 0 <= days_away <= 5 and e["ticker"] in held:
+                    # Strictly future (days_away >= 1) and within 5-day window
+                    if 1 <= days_away <= 5 and e["ticker"] in held:
                         if alert_level != "CRITICAL":
                             alert_level = "CAUTION"
                         alert_messages.append(f"{e['ticker']} earnings in {days_away}d ⚡")

@@ -14,6 +14,20 @@ def _compute_beta(returns: pd.Series, mkt_returns: pd.Series) -> float:
     return cov / var if var else 1.0
 
 
+def _to_series(x) -> pd.Series:
+    """Safely convert yfinance output to a pandas Series.
+
+    yfinance >= 0.2.28 may return a single-column DataFrame for hist["Close"].
+    Using .squeeze() on a (1, 1) DataFrame produces a numpy scalar, which
+    breaks .pct_change(). Using .iloc[:, 0] always returns a Series.
+    """
+    if isinstance(x, pd.DataFrame):
+        return x.iloc[:, 0]
+    if isinstance(x, pd.Series):
+        return x
+    return pd.Series(dtype=float)
+
+
 def render():
     st.markdown("### 🛡️ Portfolio Risk Analytics")
 
@@ -52,18 +66,23 @@ def render():
     # ── Correlation Heatmap ────────────────────────────────────────────────
     st.markdown("#### Correlation Heatmap (1Y Daily Returns)")
 
+    # Fixed-NAV instruments (money-market funds) have no meaningful return series
+    FIXED_NAV = {"SPAXX"}
+
     tickers = portfolio_df["ticker"].tolist()
     returns_dict = {}
     for ticker in tickers:
+        if ticker in FIXED_NAV:
+            continue
         yf_t = ticker.replace(".", "-")
         hist = fetch_history(yf_t, period="1y")
         if hist is not None and not hist.empty:
-            close = hist["Close"]
-            # yfinance >=0.2.28 may return a single-column DataFrame instead of a Series
-            if isinstance(close, pd.DataFrame):
-                close = close.squeeze()
+            close = _to_series(hist["Close"])
+            if not isinstance(close, pd.Series) or len(close) < 2:
+                continue
             ret = close.pct_change().dropna()
-            returns_dict[ticker] = ret
+            if not ret.empty:
+                returns_dict[ticker] = ret
 
     if len(returns_dict) >= 2:
         ret_df = pd.DataFrame(returns_dict).dropna()
@@ -97,22 +116,17 @@ def render():
     spy_hist = fetch_history("SPY", period="1y")
     betas = {}
     if spy_hist is not None and not spy_hist.empty:
-        spy_close = spy_hist["Close"]
-        if isinstance(spy_close, pd.DataFrame):
-            spy_close = spy_close.squeeze()
-        spy_ret = spy_close.pct_change().dropna()
-        for ticker, ret_series in returns_dict.items():
-            left, right = ret_series.align(spy_ret, join="inner")
-            # Ensure both sides are 1-D Series after alignment
-            if isinstance(left, pd.DataFrame):
-                left = left.squeeze()
-            if isinstance(right, pd.DataFrame):
-                right = right.squeeze()
-            left, right = left.dropna(), right.dropna()
-            # Re-align after dropna in case lengths diverged
-            left, right = left.align(right, join="inner")
-            if len(left) > 20:
-                betas[ticker] = round(_compute_beta(left, right), 2)
+        spy_close = _to_series(spy_hist["Close"])
+        if isinstance(spy_close, pd.Series) and len(spy_close) >= 2:
+            spy_ret = spy_close.pct_change().dropna()
+            for ticker, ret_series in returns_dict.items():
+                left, right = ret_series.align(spy_ret, join="inner")
+                left = _to_series(left) if isinstance(left, pd.DataFrame) else left
+                right = _to_series(right) if isinstance(right, pd.DataFrame) else right
+                left, right = left.dropna(), right.dropna()
+                left, right = left.align(right, join="inner")
+                if len(left) > 20:
+                    betas[ticker] = round(_compute_beta(left, right), 2)
         if betas:
             wt_beta = sum(betas.get(t, 1.0) * weights.get(t, 0) for t in tickers)
             beta_df = pd.DataFrame(
@@ -135,10 +149,11 @@ def render():
 
     qqq_hist = fetch_history("QQQ", period="1y")
     if qqq_hist is not None and not qqq_hist.empty and len(returns_dict) >= 2:
-        qqq_close = qqq_hist["Close"]
-        if isinstance(qqq_close, pd.DataFrame):
-            qqq_close = qqq_close.squeeze()
-        qqq_ret = qqq_close.pct_change().dropna()
+        qqq_close = _to_series(qqq_hist["Close"])
+        if not isinstance(qqq_close, pd.Series) or len(qqq_close) < 2:
+            qqq_hist = None  # Disable QQQ section if data is bad
+    if qqq_hist is not None and not qqq_hist.empty and len(returns_dict) >= 2:
+        qqq_ret = _to_series(qqq_hist["Close"]).pct_change().dropna()
 
         # Compute portfolio weighted daily returns
         port_ret = None
