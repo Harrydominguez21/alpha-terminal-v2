@@ -18,6 +18,13 @@ MODEL_FAST     = "claude-haiku-4-5-20251001"
 MODEL_ANALYSIS = "claude-sonnet-4-6"
 MODEL_DEEP     = "claude-opus-4-7"
 
+# ── Budget Governor singleton ──────────────────────────────────────────────
+try:
+    from engine.budget_governor import BudgetGovernor as _BudgetGovernor
+    budget_governor = _BudgetGovernor(monthly_ceiling=60.00)
+except Exception:
+    budget_governor = None
+
 _ai_cache: dict = {}
 _ai_cache_ttl: dict = {}
 AI_CACHE_SECONDS = 600  # 10 min for AI responses
@@ -114,6 +121,27 @@ def _build_ai_context() -> str:
         except Exception:
             pass
 
+        # 5. Meta-reasoning vocabulary
+        parts.append("""
+=== META-REASONING VOCABULARY ===
+
+Known biases to self-check against when generating reasoning:
+- Recency bias: Overweighting recent outcomes vs base rates
+- Narrative fallacy: Preferring stories over data
+- Confirmation bias: Seeking evidence supporting prior conclusion
+- Base rate neglect: Ignoring historical frequency
+- Survivorship bias: Only seeing survivors in the dataset
+- Regime blindness: Assuming current regime is permanent
+
+Epistemic rules to apply:
+- Correlation is not causation
+- A model validated in regime A is not validated in regime B
+- P-values don't measure effect size; check both
+- A hypothesis you can't state how to falsify is not a hypothesis
+
+When you invoke a feature in your reasoning, cite it by name.
+When you identify a bias risk in your own reasoning, flag it explicitly.""")
+
         return "\n".join(parts)
     except Exception:
         return ""
@@ -137,23 +165,33 @@ def _call_claude(
     use_search: bool = False,
     model: str = MODEL_ANALYSIS,
     max_tokens: int = 1024,
+    category: str = "query",
 ) -> str:
-    """Core Claude call. Pass `model` to select tier; defaults to MODEL_ANALYSIS (Sonnet)."""
-    client = get_client()
-    if client is None:
+    """Core Claude call routed through BudgetGovernor when available."""
+    api_key = os.getenv("ANTHROPIC_API_KEY", "")
+    if not api_key or api_key.startswith("your_"):
         return ""
 
     try:
         messages = [{"role": "user", "content": prompt}]
-        kwargs = dict(model=model, max_tokens=max_tokens, messages=messages)
+        kwargs: dict = {"max_tokens": max_tokens}
         if system:
             kwargs["system"] = system
         if use_search:
             kwargs["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}]
 
-        resp = client.messages.create(**kwargs)
+        if budget_governor is not None:
+            resp = budget_governor.call_claude(
+                model=model, messages=messages, category=category, **kwargs
+            )
+        else:
+            import anthropic
+            client = anthropic.Anthropic(api_key=api_key)
+            resp = client.messages.create(model=model, messages=messages, **kwargs)
 
-        # Extract text blocks (skip tool_use blocks)
+        if resp is None:
+            return "[Budget ceiling reached — call skipped]"
+
         text_parts = [block.text for block in resp.content if hasattr(block, "text")]
         return "\n".join(text_parts).strip()
     except Exception as e:
@@ -267,7 +305,7 @@ Data: VIX={vix:.1f}, 10Y={y10:.2f}%, 2Y={y2:.2f}%, 10-2 spread={spread:.2f}%, DX
 Provide a 3-sentence interpretation covering: (1) vol regime, (2) yield curve signal, (3) credit/dollar implication.
 End each sentence with a confidence tag: 🟢 HIGH, 🟡 MEDIUM, or 🔴 UNVALIDATED."""
 
-    result = _call_claude(prompt, model=MODEL_ANALYSIS, use_search=False)
+    result = _call_claude(prompt, model=MODEL_ANALYSIS, use_search=False, category="macro_analysis")
     if not result:
         # Placeholder
         curve_signal = "inverted" if spread < 0 else "normalizing"
@@ -315,7 +353,7 @@ def analyze_fear_greed(fg_data: dict) -> str:
         "In 2 concise sentences explain what this reading means for a long-only US equity portfolio "
         "and the highest-priority action. End with 🟡 MEDIUM confidence."
     )
-    result = _call_claude(prompt, model=MODEL_ANALYSIS)
+    result = _call_claude(prompt, model=MODEL_ANALYSIS, category="macro_analysis")
     if not result:
         result = f"**{label}** ({score:.0f}/100) — {implication} 🟡 MEDIUM confidence (inferred from component data)."
 
@@ -397,7 +435,7 @@ For each story return a JSON array with fields:
 
 Return only valid JSON array, no other text."""
 
-        raw = _call_claude(prompt, model=MODEL_ANALYSIS, use_search=True)
+        raw = _call_claude(prompt, model=MODEL_ANALYSIS, use_search=True, category="news")
         try:
             # Extract JSON from response
             start = raw.find("[")
@@ -648,6 +686,7 @@ Return only valid JSON array, no other text.
                 model=MODEL_DEEP,
                 use_search=True,
                 max_tokens=4096,
+                category="trade_ideas",
             )
             try:
                 start = raw.find("[")
@@ -709,7 +748,7 @@ def analyze_sector_rotation(sector_df) -> str:
         "In 2 sentences identify the macro narrative (e.g. risk-on, defensive rotation, rate sensitivity) "
         "and what it implies for portfolio positioning. Add confidence tags (🟡 MEDIUM)."
     )
-    result = _call_claude(prompt, model=MODEL_FAST)
+    result = _call_claude(prompt, model=MODEL_FAST, category="macro_analysis")
     if not result:
         result = (
             f"Sector leadership in {top_str} signals risk-on positioning with cyclical outperformance. 🟡 MEDIUM\n"
@@ -756,7 +795,7 @@ def analyze_watchlist(watchlist_df) -> dict:
         "Append 🟡 MEDIUM or 🟢 HIGH confidence tag to each note. "
         "Return only valid JSON, no other text."
     )
-    raw = _call_claude(prompt, model=MODEL_FAST, max_tokens=512)
+    raw = _call_claude(prompt, model=MODEL_FAST, max_tokens=512, category="macro_analysis")
     try:
         start = raw.find("{")
         end = raw.rfind("}") + 1
@@ -801,7 +840,7 @@ Apply any validated signals in the context as confirmed rules. Always end with a
 
 User question: {question}"""
 
-    result = _call_claude(prompt, system=system, model=MODEL_ANALYSIS)
+    result = _call_claude(prompt, system=system, model=MODEL_ANALYSIS, category="query")
     if not result:
         result = f"Unable to process query — AI engine unavailable. Please set ANTHROPIC_API_KEY. Current regime: {regime}, VIX: {macro.get('VIX', 'N/A')}, F&G: {fg:.0f}/100. 🔴 UNVALIDATED"
 
@@ -855,7 +894,7 @@ Return ONLY valid JSON in this exact format (no other text):
 
 Rules: hypotheses must be COMPETING (not all confirming same narrative); each test must be actionable."""
 
-    raw = _call_claude(prompt, model=MODEL_DEEP, max_tokens=1500)
+    raw = _call_claude(prompt, model=MODEL_DEEP, max_tokens=1500, category="post_mortem")
     try:
         start = raw.find("{")
         end = raw.rfind("}") + 1

@@ -129,6 +129,151 @@ def init_db():
         )
     """)
 
+    # ── Packet 03 migrations — Data Quality Layer ─────────────────────────
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS data_quality_alerts (
+            id                   INTEGER PRIMARY KEY,
+            date                 DATE NOT NULL,
+            ticker               TEXT NOT NULL,
+            source_prices_json   TEXT NOT NULL,
+            resolved_price       REAL,
+            discrepancy_pct      REAL,
+            severity             TEXT
+        )
+    """)
+    c.execute(
+        "CREATE INDEX IF NOT EXISTS idx_dqa_ticker_date ON data_quality_alerts(ticker, date)"
+    )
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS ticker_quarantine (
+            ticker          TEXT PRIMARY KEY,
+            quarantined_at  TIMESTAMP NOT NULL,
+            reason          TEXT,
+            cleared_at      TIMESTAMP
+        )
+    """)
+
+    # ── Packet 03 migrations — Budget Governor ────────────────────────────
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS api_spend_log (
+            id              INTEGER PRIMARY KEY,
+            timestamp       TIMESTAMP NOT NULL DEFAULT (datetime('now')),
+            model           TEXT NOT NULL DEFAULT '',
+            category        TEXT NOT NULL DEFAULT '',
+            input_tokens    INTEGER NOT NULL DEFAULT 0,
+            output_tokens   INTEGER NOT NULL DEFAULT 0,
+            cached_tokens   INTEGER DEFAULT 0,
+            calculated_cost REAL NOT NULL DEFAULT 0.0
+        )
+    """)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_spend_month ON api_spend_log(timestamp)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_spend_category ON api_spend_log(category)")
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS budget_overrides (
+            id           INTEGER PRIMARY KEY,
+            timestamp    TIMESTAMP NOT NULL DEFAULT (datetime('now')),
+            amount_added REAL NOT NULL,
+            reason       TEXT
+        )
+    """)
+
+    # ── Packet 04 stubs — Bayesian Calibration ────────────────────────────
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS posteriors (
+            setup_type          TEXT NOT NULL,
+            regime              TEXT NOT NULL,
+            confidence_level    TEXT NOT NULL,
+            alpha               REAL NOT NULL DEFAULT 2.0,
+            beta                REAL NOT NULL DEFAULT 2.0,
+            n                   INTEGER NOT NULL DEFAULT 0,
+            updated_at          TIMESTAMP,
+            PRIMARY KEY (setup_type, regime, confidence_level)
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS calibrator_versions (
+            version               INTEGER PRIMARY KEY,
+            method                TEXT NOT NULL,
+            model_blob            BLOB NOT NULL,
+            trained_at            TIMESTAMP NOT NULL,
+            n_samples             INTEGER NOT NULL,
+            brier_on_training_set REAL,
+            active                BOOLEAN DEFAULT FALSE
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS drift_state (
+            date                     DATE PRIMARY KEY,
+            rolling_wr               REAL,
+            rolling_excess           REAL,
+            rolling_brier            REAL,
+            all_time_wr_lower_ci     REAL,
+            all_time_excess_lower_ci REAL,
+            all_time_brier_upper_ci  REAL,
+            mode                     TEXT NOT NULL,
+            mode_reason              TEXT
+        )
+    """)
+
+    # ── Packet 05 stubs — Paper Trading Engine ────────────────────────────
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS paper_trades (
+            id                     INTEGER PRIMARY KEY,
+            created_at             TIMESTAMP NOT NULL DEFAULT (datetime('now')),
+            ticker                 TEXT NOT NULL,
+            direction              TEXT NOT NULL,
+            tier                   TEXT NOT NULL DEFAULT 'TIER_0',
+            arm_id                 TEXT NOT NULL,
+            entry_price            REAL NOT NULL,
+            target                 REAL NOT NULL,
+            stop                   REAL NOT NULL,
+            position_size_pct      REAL NOT NULL,
+            reasoning_trace_json   TEXT NOT NULL,
+            kill_criteria_json     TEXT NOT NULL,
+            catalyst_path_json     TEXT,
+            prior_probability      REAL NOT NULL,
+            posterior_probability  REAL NOT NULL,
+            status                 TEXT NOT NULL DEFAULT 'OPEN',
+            closed_at              TIMESTAMP,
+            close_reason           TEXT,
+            close_price            REAL,
+            realized_pl            REAL,
+            brier_score            REAL,
+            running_mfe            REAL,
+            running_mae            REAL,
+            first_evaluable_date   DATE,
+            last_evaluated_through DATE,
+            baseline_return        REAL,
+            excess_return          REAL,
+            beat_baseline          BOOLEAN
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS tier_state (
+            arm_id                TEXT PRIMARY KEY,
+            current_tier          TEXT NOT NULL,
+            promoted_at           TIMESTAMP,
+            n_observations        INTEGER DEFAULT 0,
+            rolling_excess_return REAL,
+            lower_ci              REAL,
+            upper_ci              REAL,
+            posterior_mean        REAL,
+            last_evaluated        TIMESTAMP
+        )
+    """)
+
+    # ── Packet 06 stubs — Context Assembly ───────────────────────────────
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS context_assembly_log (
+            id                 INTEGER PRIMARY KEY,
+            timestamp          TIMESTAMP NOT NULL DEFAULT (datetime('now')),
+            idea_id            INTEGER,
+            included_trade_ids TEXT,
+            inclusion_reasons  TEXT,
+            total_candidates   INTEGER
+        )
+    """)
+
     # Seed default positions if table is empty
     c.execute("SELECT COUNT(*) FROM positions")
     if c.fetchone()[0] == 0:

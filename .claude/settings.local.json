@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//Users/harrydominguez/Projects/alpha-terminal-v2/engine/**)",
+      "Read(//Users/harrydominguez/Projects/alpha-terminal-v2/modules/**)",
+      "Bash(pip install *)",
+      "Bash(python -c ' *)",
+      "Bash(git add *)"
+    ]
+  }
+}

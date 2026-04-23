@@ -340,6 +340,43 @@ def main():
             unsafe_allow_html=True,
         )
 
+        # ── Budget status ──────────────────────────────────────────────────
+        try:
+            from engine.ai_engine import budget_governor
+            if budget_governor is not None:
+                bsum = budget_governor.get_mtd_summary()
+                tier = bsum["tier"]
+                tier_badge = {"GREEN": "🟢", "YELLOW": "🟡", "ORANGE": "🟠", "RED": "🔴"}.get(tier, "⚪")
+                tier_color = {"GREEN": "#00d4aa", "YELLOW": "#ffa502", "ORANGE": "#ff6b35", "RED": "#ff4757"}.get(tier, "#555570")
+                st.markdown(
+                    f"""<div style='margin-top:12px;padding:8px;background:#12121a;
+                    border:1px solid {tier_color};border-radius:6px;font-size:11px;font-family:monospace;'>
+                    <div style='color:{tier_color};font-weight:bold;'>
+                      {tier_badge} AI BUDGET {tier}</div>
+                    <div style='color:#555570;margin-top:4px;'>
+                      MTD: ${bsum['spend']:.2f} / ${bsum['ceiling']:.0f}
+                      ({bsum['pct_used']:.0f}%)</div>
+                    <div style='color:#555570;'>
+                      Proj: ${bsum['projection']:.2f} | Left: ${bsum['remaining']:.2f}</div>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+        except Exception:
+            pass
+
+    # ── Budget tier banners ───────────────────────────────────────────────
+    try:
+        from engine.ai_engine import budget_governor as _bg
+        if _bg is not None:
+            _bsum = _bg.get_mtd_summary()
+            _tier = _bsum["tier"]
+            if _tier == "RED":
+                st.error("⛔ BUDGET CEILING REACHED — only manual queries allowed")
+            elif _tier == "ORANGE":
+                st.warning("🟠 BUDGET DEFENSIVE MODE — some features paused to reduce costs")
+    except Exception:
+        pass
+
     # ── Dashboard (overview) ──────────────────────────────────────────────
     if nav == "🏠 Dashboard":
         st.markdown("## Overview")
