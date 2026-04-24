@@ -18,7 +18,16 @@ def _impact_badge(level: str) -> str:
 
 
 def render():
-    st.markdown("### 📰 AI News Analyst")
+    from engine import ai_engine as _ae
+
+    col_hdr, col_btn = st.columns([4, 1])
+    with col_hdr:
+        st.markdown("### 📰 AI News Analyst")
+    with col_btn:
+        if st.button("🔄 Refresh", use_container_width=True):
+            _ae._ai_cache.pop("news_analysis", None)
+            _ae._ai_cache_ttl.pop("news_analysis", None)
+            st.rerun()
 
     portfolio_tickers = PORTFOLIO_TICKERS + ["BRK-B"]
     clean_tickers = [t.replace("-", ".").replace("BRK.B", "BRK-B") for t in PORTFOLIO_TICKERS]

@@ -172,6 +172,15 @@ def _call_claude(
     if not api_key or api_key.startswith("your_"):
         return ""
 
+    def _invoke(kw: dict):
+        if budget_governor is not None:
+            return budget_governor.call_claude(
+                model=model, messages=messages, category=category, **kw
+            )
+        import anthropic
+        c = anthropic.Anthropic(api_key=api_key)
+        return c.messages.create(model=model, messages=messages, **kw)
+
     try:
         messages = [{"role": "user", "content": prompt}]
         kwargs: dict = {"max_tokens": max_tokens}
@@ -180,14 +189,16 @@ def _call_claude(
         if use_search:
             kwargs["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}]
 
-        if budget_governor is not None:
-            resp = budget_governor.call_claude(
-                model=model, messages=messages, category=category, **kwargs
-            )
-        else:
-            import anthropic
-            client = anthropic.Anthropic(api_key=api_key)
-            resp = client.messages.create(model=model, messages=messages, **kwargs)
+        resp = None
+        try:
+            resp = _invoke(kwargs)
+        except Exception:
+            pass  # Fall through to web_search-free retry below
+
+        # BudgetGovernor swallows tool errors and returns None — retry without tools
+        if resp is None and use_search:
+            fallback = {k: v for k, v in kwargs.items() if k != "tools"}
+            resp = _invoke(fallback)
 
         if resp is None:
             return "[Budget ceiling reached — call skipped]"
@@ -435,19 +446,20 @@ For each story return a JSON array with fields:
 
 Return only valid JSON array, no other text."""
 
-        raw = _call_claude(prompt, model=MODEL_ANALYSIS, use_search=True, category="news")
+        raw = _call_claude(prompt, model=MODEL_ANALYSIS, use_search=True, category="news",
+                           max_tokens=2000)
         try:
-            # Extract JSON from response
-            start = raw.find("[")
-            end = raw.rfind("]") + 1
+            import re as _re
+            clean = _re.sub(r"```(?:json)?\s*", "", raw).strip()
+            start = clean.find("[")
+            end = clean.rfind("]") + 1
             if start != -1 and end > start:
-                news = json.loads(raw[start:end])
+                news = json.loads(clean[start:end])
                 _set(cache_key, news)
                 return news
         except Exception:
             pass
 
-    _set(cache_key, _PLACEHOLDER_HEADLINES)
     return _PLACEHOLDER_HEADLINES
 
 
@@ -689,11 +701,13 @@ Return only valid JSON array, no other text.
                 category="trade_ideas",
             )
             try:
-                start = raw.find("[")
-                end = raw.rfind("]") + 1
+                import re as _re
+                clean = _re.sub(r"```(?:json)?\s*", "", raw).strip()
+                start = clean.find("[")
+                end = clean.rfind("]") + 1
                 if start == -1 or end <= start:
                     continue
-                ideas_raw = json.loads(raw[start:end])
+                ideas_raw = json.loads(clean[start:end])
             except Exception:
                 continue
 
@@ -721,9 +735,7 @@ Return only valid JSON array, no other text.
 
             last_failures = "; ".join(failures_this_round)
 
-    ideas = _build_placeholder_ideas()
-    _set(cache_key, ideas)
-    return ideas
+    return _build_placeholder_ideas()
 
 
 # ── Sector rotation narrative ─────────────────────────────────────────────
